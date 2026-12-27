@@ -31,7 +31,6 @@ func (bs *BlockStore) GetBlock(ctx context.Context, blockHash *BlockHash) (*Bloc
 
 // Return a list containing all blockHashes on this block server
 func (bs *BlockStore) GetBlockHashes(ctx context.Context, _ *emptypb.Empty) (*BlockHashes, error) {
-	//panic("todo")
 	hashes := make([]string, 0)
 	bs.RWMutex.RLock()
 	for hash := range bs.BlockMap { // hash: key(block hash)

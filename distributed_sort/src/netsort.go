@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -23,7 +24,7 @@ type Record struct {
 
 var recordsChan = make(chan Record)
 var records []Record
-var recordsMutex sync.Mutex
+var recordsDone = make(chan struct{})
 
 type ServerConfigs struct {
 	Servers []struct {
@@ -40,6 +41,7 @@ func readServerConfigs(configPath string) ServerConfigs {
 	}
 	scs := ServerConfigs{}
 	err = yaml.Unmarshal(f, &scs)
+	fatalOnError(err, "Could not parse config file")
 	return scs
 }
 
@@ -55,38 +57,18 @@ func initListener(serverId int, serverAddress string, scs ServerConfigs) net.Lis
 	return listener
 }
 
-func handleConnection(conn net.Conn, wg *sync.WaitGroup, serverId int, nodesCount int) {
+func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
 	defer conn.Close()
 	defer wg.Done()
+	reader := bufio.NewReader(conn)
+	buffer := make([]byte, 101)
 	for {
-		buffer := make([]byte, 0, 101)
-		bytesRead := 0
-		for bytesRead < 101 {
-			buf := make([]byte, 101-bytesRead)
-			n, err := conn.Read(buf)
-			if err != nil {
-				if err != io.EOF {
-					fmt.Println("Error in reading data from", conn.RemoteAddr(), err)
-				}
-				break
-			}
-			bytesRead += n
-			buffer = append(buffer, buf[:n]...)
-		}
-		if len(buffer) != 101 {
-			fmt.Println("Error in reading data from", conn.RemoteAddr(), "expected 101 bytes, got", len(buffer))
-			break
-		}
+		_, err := io.ReadFull(reader, buffer)
+		fatalOnError(err, "Lost the connection before the last record arrived")
 		if buffer[0] == 1 {
-			break
-		} else {
-			bufferID := getBufferID(buffer, nodesCount)
-			if bufferID != serverId {
-				continue
-			}
-			record := buffer2Record(buffer)
-			recordsChan <- record
+			return
 		}
+		recordsChan <- buffer2Record(buffer)
 	}
 }
 
@@ -106,11 +88,12 @@ func buffer2Record(buffer []byte) Record {
 	return record
 }
 
-func acceptConnection(listener net.Listener, wg *sync.WaitGroup, serverId int, nodesCount int) {
-	for {
+// acceptConnections waits for one connection from every other server.
+func acceptConnections(listener net.Listener, wg *sync.WaitGroup, count int) {
+	for i := 0; i < count; i++ {
 		conn, err := listener.Accept()
 		fatalOnError(err, "Could not accept connection")
-		go handleConnection(conn, wg, serverId, nodesCount)
+		go handleConnection(conn, wg)
 	}
 }
 
@@ -125,14 +108,14 @@ func connectToServer(address string) net.Conn {
 	}
 }
 
+// connectToAllServers returns one connection per server, in server order. The
+// entry for this server itself stays nil.
 func connectToAllServers(scs ServerConfigs, serverId int) []net.Conn {
-	var conns []net.Conn
+	conns := make([]net.Conn, len(scs.Servers))
 	for i, server := range scs.Servers {
-		if i == serverId {
-			continue
+		if i != serverId {
+			conns[i] = connectToServer(net.JoinHostPort(server.Host, server.Port))
 		}
-		address := net.JoinHostPort(server.Host, server.Port)
-		conns = append(conns, connectToServer(address))
 	}
 	return conns
 }
@@ -144,46 +127,55 @@ func openInputFile(inputFilePath string) *os.File {
 }
 
 func processRecords() {
-	recordsMutex.Lock()
 	for record := range recordsChan {
 		records = append(records, record)
 	}
-	recordsMutex.Unlock()
+	close(recordsDone)
 }
 
 func connsClose(conns []net.Conn) {
 	for _, conn := range conns {
-		conn.Close()
+		if conn != nil {
+			conn.Close()
+		}
 	}
 }
 
+// sendRecords sends every record to the server that owns its key range. The
+// first byte of a message tells whether it is a record (0) or the end (1).
 func sendRecords(inputFile *os.File, conns []net.Conn, serverId int, nodesCount int) {
+	writers := make([]*bufio.Writer, len(conns))
+	for i, conn := range conns {
+		if conn != nil {
+			writers[i] = bufio.NewWriter(conn)
+		}
+	}
+
+	reader := bufio.NewReader(inputFile)
 	buffer := make([]byte, 101)
 	for {
-		buffer[0] = 0
-		_, err := inputFile.Read(buffer[1:])
-		if err != nil {
-			if err == io.EOF {
-				buffer[0] = 1
-				for _, conn := range conns {
-					_, err := conn.Write(buffer)
-					fatalOnError(err, "Error in writing to connection")
-				}
-				break
-			} else {
-				fatalOnError(err, "Error in reading input file")
-			}
+		_, err := io.ReadFull(reader, buffer[1:])
+		if err == io.EOF {
+			break
 		}
-		bufferID := getBufferID(buffer, nodesCount)
-		if bufferID == serverId {
-			record := buffer2Record(buffer)
-			recordsChan <- record
+		fatalOnError(err, "Error in reading input file")
+		owner := getBufferID(buffer, nodesCount)
+		if owner == serverId {
+			recordsChan <- buffer2Record(buffer)
 		} else {
-			for _, conn := range conns {
-				_, err := conn.Write(buffer)
-				fatalOnError(err, "Error in writing to connection")
-			}
+			_, err := writers[owner].Write(buffer)
+			fatalOnError(err, "Error in writing to connection")
 		}
+	}
+
+	buffer[0] = 1
+	for _, writer := range writers {
+		if writer == nil {
+			continue
+		}
+		_, err := writer.Write(buffer)
+		fatalOnError(err, "Error in writing to connection")
+		fatalOnError(writer.Flush(), "Error in writing to connection")
 	}
 }
 
@@ -194,12 +186,12 @@ func sortRecordsAndSave(outputFilePath string) {
 	output, err := os.Create(outputFilePath)
 	fatalOnError(err, fmt.Sprintf("Error in creating output file %s", outputFilePath))
 	defer output.Close()
+	writer := bufio.NewWriter(output)
 	for _, record := range records {
-		_, err := output.Write(record.Key[:])
-		fatalOnError(err, "Error in writing to file")
-		_, err = output.Write(record.Value[:])
-		fatalOnError(err, "Error in writing to file")
+		writer.Write(record.Key[:])
+		writer.Write(record.Value[:])
 	}
+	fatalOnError(writer.Flush(), "Error in writing to file")
 }
 
 func main() {
@@ -232,7 +224,7 @@ func main() {
 	listener := initListener(serverId, serverAddress, scs)
 	defer listener.Close()
 	wg.Add(nodesCount - 1)
-	go acceptConnection(listener, &wg, serverId, nodesCount)
+	go acceptConnections(listener, &wg, nodesCount-1)
 
 	// step 2: dial other servers
 	conns := connectToAllServers(scs, serverId)
@@ -244,10 +236,10 @@ func main() {
 	sendRecords(inputFile, conns, serverId, nodesCount)
 
 	wg.Wait()
-	defer close(recordsChan)
-	time.Sleep(1000 * time.Millisecond)
+	close(recordsChan)
+	<-recordsDone
 
 	// step 4: sort records received from other servers
 	sortRecordsAndSave(os.Args[3])
-	log.Printf("Sorting %s to %s\n", os.Args[1], os.Args[2])
+	log.Printf("Sorted %s to %s\n", os.Args[2], os.Args[3])
 }

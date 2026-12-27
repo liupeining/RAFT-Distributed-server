@@ -63,7 +63,6 @@ func WriteMetaFile(fileMetas map[string]*FileMetaData, baseDir string) error {
 		log.Fatal("Error During Meta Write Back")
 	}
 	statement.Exec()
-	//panic("todo")
 	statement, err = db.Prepare(insertTuple)
 	if err != nil {
 		log.Fatal("Error During Meta Write Back")
@@ -107,7 +106,6 @@ func LoadMetaFromMetaFile(baseDir string) (fileMetaMap map[string]*FileMetaData,
 	if err != nil {
 		log.Fatal("Error When Opening Meta")
 	}
-	//panic("todo")
 
 	statement, err := db.Prepare(createTable)
 	if err != nil {

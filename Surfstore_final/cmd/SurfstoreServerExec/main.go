@@ -99,7 +99,6 @@ func main() {
 // blockStoreAddr: the address of the blockstore server (project 3)
 // blockStoreAddrs: a list of blockstore addresses (project 4)
 func startServer(hostAddr string, serviceType string, blockStoreAddrs []string) error {
-	//panic("todo")
 	grpcServer := grpc.NewServer()
 
 	// register the server to the grpc server (have get the lower case of the service type)

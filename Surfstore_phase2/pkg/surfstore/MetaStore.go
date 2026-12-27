@@ -43,24 +43,13 @@ func (m *MetaStore) GetFileInfoMap(ctx context.Context, _ *emptypb.Empty) (*File
 }
 
 func (m *MetaStore) UpdateFile(ctx context.Context, fileMetaData *FileMetaData) (*Version, error) {
-	m.RWMutex.RLock()
-	//message FileMetaData {
-	//    string filename = 1;
-	//    int32 version = 2;
-	//    repeated string blockHashList = 3;
-	//}
-	_, exists := m.FileMetaMap[fileMetaData.Filename]
-	if exists {
-		curVersion := m.FileMetaMap[fileMetaData.Filename].Version
-		if fileMetaData.Version > curVersion {
-			m.FileMetaMap[fileMetaData.Filename] = fileMetaData
-		} else {
-			return &Version{Version: -1}, nil
-		}
-	} else {
-		m.FileMetaMap[fileMetaData.Filename] = fileMetaData
+	m.RWMutex.Lock()
+	defer m.RWMutex.Unlock()
+	current, exists := m.FileMetaMap[fileMetaData.Filename]
+	if exists && fileMetaData.Version <= current.Version {
+		return &Version{Version: -1}, nil
 	}
-	m.RWMutex.RUnlock()
+	m.FileMetaMap[fileMetaData.Filename] = fileMetaData
 	return &Version{Version: fileMetaData.Version}, nil
 }
 
@@ -78,7 +67,6 @@ func (m *MetaStore) UpdateFile(ctx context.Context, fileMetaData *FileMetaData) 
 // find out which block server they belong to.
 // Returns a mapping from block server address to block hashes.
 func (m *MetaStore) GetBlockStoreMap(ctx context.Context, blockHashesIn *BlockHashes) (*BlockStoreMap, error) {
-	//panic("todo")
 	// BlockStoreMap map[string]*BlockHashes
 	blockStoreMap := make(map[string]*BlockHashes)
 	for _, blockHash := range blockHashesIn.Hashes {
@@ -92,7 +80,6 @@ func (m *MetaStore) GetBlockStoreMap(ctx context.Context, blockHashesIn *BlockHa
 }
 
 func (m *MetaStore) GetBlockStoreAddrs(ctx context.Context, _ *emptypb.Empty) (*BlockStoreAddrs, error) {
-	//panic("todo")
 	//message BlockStoreAddrs {
 	//	repeated string blockStoreAddrs = 1;
 	//}

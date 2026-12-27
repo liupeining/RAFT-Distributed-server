@@ -96,10 +96,14 @@ func uploadFile(client RPCClient, remoteFilename string, localFileMetaData *File
 	if err != nil {
 		log.Fatalf("Error while getting block store map from the server: %v", err)
 	}
-	// change map to block hash -> server address
+	// block hash -> server address, only for blocks that the servers do not have yet
 	hashToServer := map[string]string{}
 	for serverAddr, blockHashes := range blockStoreMap {
-		for _, blockHash := range blockHashes {
+		var missing []string
+		if err := client.MissingBlocks(blockHashes, serverAddr, &missing); err != nil {
+			log.Fatalf("Error while asking %s for missing blocks: %v", serverAddr, err)
+		}
+		for _, blockHash := range missing {
 			hashToServer[blockHash] = serverAddr
 		}
 	}
@@ -130,7 +134,10 @@ func uploadFile(client RPCClient, remoteFilename string, localFileMetaData *File
 			block.BlockSize = int32(n)
 
 			// get block store address
-			blockStoreAddr := hashToServer[GetBlockHashString(block.BlockData)]
+			blockStoreAddr, isMissing := hashToServer[GetBlockHashString(block.BlockData)]
+			if !isMissing {
+				continue
+			}
 			var success bool
 			err = client.PutBlock(&block, blockStoreAddr, &success)
 			if err != nil || !success {
