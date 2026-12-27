@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -54,6 +53,20 @@ func (res *Response) HandleStatusNotFound() {
 
 }
 
+// isInside reports whether path exists inside root, after following symbolic links.
+func isInside(root, path string) bool {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(realRoot, realPath)
+	return err == nil && filepath.IsLocal(rel)
+}
+
 func (res *Response) HandleOK(docRoot string, req *Request) {
 	res.Request = req
 	res.Proto = "HTTP/1.1"
@@ -71,8 +84,8 @@ func (res *Response) HandleOK(docRoot string, req *Request) {
 	// prevent directory traversal
 	res.FilePath = filepath.Clean(res.FilePath) // clean the path, remove any ".." or "." from the path
 	fmt.Println("Cleaned File Path: ", res.FilePath)
-	if !strings.HasPrefix(res.FilePath, docRoot) {
-		fmt.Println("Directory Traversal Detected")
+	if !isInside(docRoot, res.FilePath) {
+		fmt.Println("File is missing or outside the doc root")
 		res.HandleStatusNotFound()
 		return
 	}

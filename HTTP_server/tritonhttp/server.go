@@ -87,7 +87,11 @@ func (s *Server) HandleConnection(conn net.Conn) {
 			_ = conn.Close()
 			return
 		}
-		res.HandleOK(s.VirtualHosts[req.Host], req) // pass the docRoot of the host to HandleOK
+		if docRoot, ok := s.VirtualHosts[req.Host]; ok {
+			res.HandleOK(docRoot, req) // pass the docRoot of the host to HandleOK
+		} else {
+			res.HandleStatusNotFound() // unknown host, so there is no docRoot to serve from
+		}
 		err = res.Write(conn)
 		if err != nil {
 			fmt.Println("Error in writing response: ", err)
