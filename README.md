@@ -121,6 +121,10 @@ Project 5 spreads the blocks over many servers, but a single metadata server sti
 |:---:|:---:|
 | <img src="images/guide/raft-write.gif" width="390" alt="Animation: the leader logs an update, copies it to a follower, commits it with 2 of 3 servers, and later brings the failed follower up to date"> | <img src="images/guide/raft-majority.gif" width="390" alt="Animation: two of five servers may fail, three may not, and any two majorities share a server"> |
 
+**What happens in one write?** The left side shows the leader, the right side what every follower does on its own. White and green arrows are the normal path, red ones show what goes wrong, and yellow ones send the message again.
+
+![Flowchart: the leader logs an update and sends it to the followers; each follower checks the term and the entry before, stores the update and replies; once a majority has stored it, the leader commits it and answers the client](images/guide/raft-write-flow.svg)
+
 **What is inside a heartbeat?** The leader remembers for each follower where to continue, so the same heartbeat can carry different content for each of them. Every message has four parts:
 
 | Part | What the follower does with it |
