@@ -9,7 +9,7 @@ The final version of the file service. Several metadata servers keep the file ve
 1. The client tries the metadata servers until it finds the leader.
 2. The leader adds the update to its log and sends it to the followers with `AppendEntries`.
 3. Once a majority has stored it, the leader commits it, applies it to the file versions, and answers the client.
-4. The next message to the followers tells them what is committed. The same message, without new entries, is the heartbeat.
+4. The next message to the followers tells them what is committed. The same message, without new entries, is the heartbeat. A follower that was down gets the entries it missed in this way, too. The [main README](../README.md#raft-project-6) shows what is inside.
 
 Before the leader answers a read, it checks that a majority still follows it. A leader that has been replaced can therefore never answer with old versions.
 

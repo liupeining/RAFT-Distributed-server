@@ -4,6 +4,8 @@ Sorts records that are spread over several servers. The records have the same fo
 
 ![Animation: records are sent to the server that owns their key range and sorted there](../images/guide/distributed-sort.gif)
 
+The animation uses short keys, the numbers 0 to 15. The real keys have 10 bytes, but the rule is the same: with four servers, the first two bits are the number of the owner.
+
 1. Every server connects to all the others over TCP.
 2. It reads its input file and looks at the first bits of each key. They give the number of the server that owns the record.
 3. It keeps its own records and sends the others to their owner. A final message tells each server that nothing more will come.
