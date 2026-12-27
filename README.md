@@ -156,6 +156,20 @@ The code for this part is in [`RaftSurfstoreServer.go`](Surfstore_final/pkg/surf
 
 The finished file service combines projects 4, 5 and 6: blocks and versions, many block servers, and records that survive a failure.
 
+**How are consistent hashing and RAFT related?** They are not. They answer different questions and happen to work in the same system: consistent hashing splits the data, and RAFT copies it.
+
+| | Consistent hashing | RAFT |
+|---|---|---|
+| Question | Which server keeps this piece? | How do the copies stay the same? |
+| Problem it solves | One server is too small | One server can fail |
+| More servers mean | Room for more data | More failures survived, but no extra room |
+| How it works | A formula that everyone can work out alone | Rules that keep the servers talking to each other |
+| In SurfStore | The blocks, which are large | The records, which are small but vital |
+
+![Diagram: consistent hashing gives every block server different blocks, RAFT gives every metadata server the same records, and many databases split the data first and then copy every part](images/guide/split-or-copy.svg)
+
+A download uses both. The client asks the leader which blocks make up the newest version, and RAFT makes sure that the answer can be trusted. Then it asks where these blocks are, and consistent hashing gives the answer.
+
 **Who talks to whom?** The metadata servers only keep the small records. The content goes straight between the client and the block servers. That way, large files never pass through the metadata servers.
 
 ![Diagram: the client asks the metadata servers for versions and block locations, and exchanges the blocks directly with the block servers](images/guide/surfstore-structure.svg)
