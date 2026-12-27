@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/textproto"
 	"os"
 	"strings"
 	"time"
@@ -144,7 +145,7 @@ func parseHeaders(br *bufio.Reader, req *Request) error {
 		if len(parts) != 2 {
 			return fmt.Errorf("invalid header: %q", line)
 		}
-		key := strings.TrimSpace(parts[0])
+		key := textproto.CanonicalMIMEHeaderKey(strings.TrimSpace(parts[0]))
 		value := strings.TrimSpace(parts[1])
 		// ensure have valid key and value
 		if key == "" || value == "" {

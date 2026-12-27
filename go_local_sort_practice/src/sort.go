@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"io"
 	"log"
@@ -27,9 +28,10 @@ func main() {
 	defer file.Close()
 
 	var records []Record
+	reader := bufio.NewReader(file)
 	buffer := make([]byte, 100)
 	for {
-		_, err := file.Read(buffer)
+		_, err := io.ReadFull(reader, buffer)
 		if err == io.EOF {
 			break
 		} else if err != nil {
@@ -51,15 +53,13 @@ func main() {
 	}
 	defer output.Close()
 
+	writer := bufio.NewWriter(output)
 	for _, record := range records {
-		_, err := output.Write(record.Key[:])
-		if err != nil {
-			log.Fatalf("Error in writing to file - %v", err)
-		}
-		_, err = output.Write(record.Value[:])
-		if err != nil {
-			log.Fatalf("Error in writing to file - %v", err)
-		}
+		writer.Write(record.Key[:])
+		writer.Write(record.Value[:])
+	}
+	if err := writer.Flush(); err != nil {
+		log.Fatalf("Error in writing to file - %v", err)
 	}
 
 	log.Printf("Sorting %s to %s\n", os.Args[1], os.Args[2])

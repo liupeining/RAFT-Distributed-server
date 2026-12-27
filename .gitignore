@@ -3,3 +3,7 @@
 # Built by "make test" and "make install"
 Surfstore_*/bin/
 Surfstore_*/test/_bin/
+
+# Built by "go build"
+distributed_sort/src/netsort
+go_local_sort_practice/bin/sort

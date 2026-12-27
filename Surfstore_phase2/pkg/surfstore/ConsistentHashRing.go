@@ -12,7 +12,6 @@ type ConsistentHashRing struct {
 }
 
 func (c ConsistentHashRing) GetResponsibleServer(blockId string) string {
-	// panic("todo")
 	// follow the discussion code, find where each block belongs to
 	// ------------------------------------------------
 	// 1. sort hash values (key in hash ring)
@@ -43,7 +42,6 @@ func (c ConsistentHashRing) Hash(addr string) string {
 }
 
 func NewConsistentHashRing(serverAddrs []string) *ConsistentHashRing {
-	//panic("todo")
 	consistentHashRing := &ConsistentHashRing{
 		ServerMap: make(map[string]string),
 	}

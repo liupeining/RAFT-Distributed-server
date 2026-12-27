@@ -39,7 +39,6 @@ func LoadRaftConfigFile(filename string) (cfg RaftConfig) {
 }
 
 func NewRaftServer(id int64, config RaftConfig) (*RaftSurfstore, error) {
-	// TODO Any initialization you need here
 	conns := make([]*grpc.ClientConn, 0)
 	for _, addr := range config.RaftAddrs {
 		conn, err := grpc.Dial(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -68,10 +67,8 @@ func NewRaftServer(id int64, config RaftConfig) (*RaftSurfstore, error) {
 
 		raftStateMutex: &raftStateMutex,
 
-		//New Additions
-		peers:           config.RaftAddrs,
-		pendingRequests: make([]*chan PendingRequest, 0),
-		lastApplied:     -1,
+		peers:       config.RaftAddrs,
+		lastApplied: -1,
 
 		nextIndex:  make([]int64, len(config.RaftAddrs)),
 		matchIndex: make([]int64, len(config.RaftAddrs)),
@@ -80,7 +77,6 @@ func NewRaftServer(id int64, config RaftConfig) (*RaftSurfstore, error) {
 	return &server, nil
 }
 
-// TODO Start up the Raft server and any services here
 func ServeRaftServer(server *RaftSurfstore) error {
 	RegisterRaftSurfstoreServer(server.grpcServer, server)
 
@@ -110,127 +106,198 @@ func (s *RaftSurfstore) checkStatus() error {
 	return nil
 }
 
-func (s *RaftSurfstore) sendPersistentHeartbeats(ctx context.Context, reqId int64) {
-	numServers := len(s.peers)
-	peerResponses := make(chan bool, numServers-1)
-	log.Println("[sendPersistentHeartbeats]Server", s.id, ": Sending persistent heartbeats")
+// appendToLog adds an entry to the leader's log and returns its index.
+func (s *RaftSurfstore) appendToLog(filemeta *FileMetaData) (int64, *UpdateOperation, error) {
+	s.serverStatusMutex.RLock()
+	defer s.serverStatusMutex.RUnlock()
 
-	for idx := range s.peers {
-		entriesToSend := s.log
-		idx := int64(idx)
-
-		if idx == s.id {
-			continue
-		}
-
-		//TODO: Utilize next index
-		log.Println("[sendPersistentHeartbeats]sending to", idx, "entries", entriesToSend)
-		log.Println("leader's log", s.log)
-		log.Println("leader's nextIndex", s.nextIndex)
-		log.Println("leader's commitIndex", s.commitIndex)
-		go s.sendToFollower(ctx, idx, entriesToSend, peerResponses)
+	if s.serverStatus == ServerStatus_CRASHED {
+		return 0, nil, ErrServerCrashed
+	}
+	if s.serverStatus != ServerStatus_LEADER {
+		return 0, nil, ErrNotLeader
 	}
 
-	totalResponses := 1
-	numAliveServers := 1
-	for totalResponses < numServers {
-		response := <-peerResponses
-		totalResponses += 1
-		if response {
-			numAliveServers += 1
-		}
-	}
-	log.Println("numAliveServers", numAliveServers, "numServers", numServers)
+	s.raftStateMutex.Lock()
+	defer s.raftStateMutex.Unlock()
+	entry := &UpdateOperation{Term: s.term, FileMetaData: filemeta}
+	s.log = append(s.log, entry)
+	return int64(len(s.log)) - 1, entry, nil
+}
 
-	if numAliveServers > numServers/2 {
-		log.Println("[sendPersistentHeartbeats]majority of servers are alive")
-		s.raftStateMutex.RLock()
-		requestLen := int64(len(s.pendingRequests))
-		s.raftStateMutex.RUnlock()
-		log.Println("[sendPersistentHeartbeats]reqId", reqId, "requestLen", requestLen)
-
-		if reqId >= 0 && reqId <= requestLen {
-			s.raftStateMutex.Lock()
-			log.Println("sendPersistentHeartbeats: Sending success to", reqId)
-			*s.pendingRequests[reqId] <- PendingRequest{success: true, err: nil}
-			// Remove the request from the pending requests
-			log.Println("Server", s.id, ": Removing request from pending requests")
-			s.pendingRequests = append(s.pendingRequests[:reqId], s.pendingRequests[reqId+1:]...)
-			s.raftStateMutex.Unlock()
+// confirmLeadership returns once a majority still accepts this server as the
+// leader, so that a replaced leader never answers with old data.
+func (s *RaftSurfstore) confirmLeadership(ctx context.Context) error {
+	for {
+		if err := s.checkStatus(); err != nil {
+			return err
 		}
-	} else {
-		if reqId >= 0 && reqId < int64(len(s.pendingRequests)) {
-			s.raftStateMutex.Lock()
-			log.Println("Server", s.id, ": Sending not leader to", reqId)
-			*s.pendingRequests[reqId] <- PendingRequest{success: false, err: nil}
-			//s.pendingRequests = append(s.pendingRequests[:reqId], s.pendingRequests[reqId+1:]...)
-			s.raftStateMutex.Unlock()
+		if s.replicateToAll(ctx) {
+			return nil
+		}
+		if err := s.waitToRetry(ctx); err != nil {
+			return err
 		}
 	}
 }
 
-func (s *RaftSurfstore) sendToFollower(ctx context.Context, peerId int64, entries []*UpdateOperation, peerResponses chan<- bool) {
+// waitToRetry returns an error if there is no point in trying again.
+func (s *RaftSurfstore) waitToRetry(ctx context.Context) error {
+	if err := s.checkStatus(); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(retryInterval):
+		return nil
+	}
+}
+
+// replicateToAll brings every reachable follower up to date and commits what a
+// majority has stored. It reports whether a majority answered. With nothing new
+// to send, it acts as a heartbeat.
+func (s *RaftSurfstore) replicateToAll(ctx context.Context) bool {
+	replies := make(chan bool, len(s.peers))
+	for i := range s.peers {
+		peerId := int64(i)
+		if peerId == s.id {
+			replies <- true
+			continue
+		}
+		go func() { replies <- s.replicateTo(ctx, peerId) }()
+	}
+
+	accepted := 0
+	for range s.peers {
+		if <-replies {
+			accepted++
+		}
+	}
+	s.commitReplicated()
+	return accepted > len(s.peers)/2
+}
+
+// replicateTo sends the follower everything it is missing. If the logs do not
+// match, it steps back one entry at a time until they do.
+func (s *RaftSurfstore) replicateTo(ctx context.Context, peerId int64) bool {
 	client := NewRaftSurfstoreClient(s.rpcConns[peerId])
 	for {
-		// check status
-		err := s.checkStatus()
+		input := s.nextAppendEntries(peerId)
+		if input == nil {
+			return false
+		}
+
+		callCtx, cancel := context.WithTimeout(ctx, rpcTimeout)
+		reply, err := client.AppendEntries(callCtx, input)
+		cancel()
 		if err != nil {
-			peerResponses <- false
-			log.Println("[sendToFollower]Server", s.id, ": Not leader")
-			return
+			return false // crashed or unreachable
 		}
-		// check unreachableFrom
-		s.raftStateMutex.RLock()
-		log.Println("Server", s.id, ": Checking if unreachable from", peerId)
-		log.Println("unreachableFrom", s.unreachableFrom)
-		if s.unreachableFrom[peerId] {
-			s.raftStateMutex.RUnlock()
-			peerResponses <- false
-			log.Println("Server", s.id, ": Unreachable from", peerId)
-			return
+		if reply.Term > input.Term {
+			s.stepDown(reply.Term)
+			return false
 		}
-		nextIdx := s.nextIndex[peerId]
-		entriesToSend := s.log[nextIdx:]
-		s.raftStateMutex.RUnlock()
 
-		log.Println("[sendToFollower] server", s.id, "sending entries: nextIdx", nextIdx, "entriesToSend", entriesToSend)
-
-		s.raftStateMutex.RLock()
-		prevLogIndex := nextIdx - 1
-		prevLogTerm := int64(0)
-		if prevLogIndex >= 0 {
-			prevLogTerm = s.log[prevLogIndex].Term
-		}
-		appendEntriesInput := AppendEntryInput{
-			Term:         s.term,
-			LeaderId:     s.id,
-			PrevLogTerm:  prevLogTerm,
-			PrevLogIndex: prevLogIndex,
-			Entries:      entriesToSend,
-			LeaderCommit: s.commitIndex,
-		}
-		s.raftStateMutex.RUnlock()
-
-		reply, err := client.AppendEntries(ctx, &appendEntriesInput)
-		log.Println("[sendToFollower]Server", s.id, ": Receiving output:", "Term", reply.Term, "Id", reply.ServerId, "Success", reply.Success, "Matched Index", reply.MatchedIndex)
-		if err != nil || reply.Success == false {
-			if err != nil {
-				peerResponses <- false
-				log.Println("[sendToFollower]Server", s.id, ": Error sending to", peerId, ":", err)
-				return
-			}
-			//peerResponses <- false
-			// Decrement nextIndex and retry
-			s.raftStateMutex.Lock()
-			if s.nextIndex[peerId] > 0 {
-				s.nextIndex[peerId]--
-			}
+		s.raftStateMutex.Lock()
+		if s.term != input.Term {
 			s.raftStateMutex.Unlock()
-			time.Sleep(100 * time.Millisecond)
-		} else {
-			log.Println("[sendToFollower]Server", s.id, ": Successfully sent to", peerId)
-			peerResponses <- true
+			return false
+		}
+		if reply.Success {
+			stored := input.PrevLogIndex + int64(len(input.Entries))
+			s.matchIndex[peerId] = max(s.matchIndex[peerId], stored)
+			s.nextIndex[peerId] = s.matchIndex[peerId] + 1
+			s.raftStateMutex.Unlock()
+			return true
+		}
+		// Another request may have moved nextIndex already
+		if s.nextIndex[peerId] == input.PrevLogIndex+1 && s.nextIndex[peerId] > 0 {
+			s.nextIndex[peerId]--
+		}
+		s.raftStateMutex.Unlock()
+	}
+}
+
+// nextAppendEntries builds the next message for a follower. It returns nil if
+// this server is not the leader or cannot reach the follower.
+func (s *RaftSurfstore) nextAppendEntries(peerId int64) *AppendEntryInput {
+	s.serverStatusMutex.RLock()
+	defer s.serverStatusMutex.RUnlock()
+	s.raftStateMutex.RLock()
+	defer s.raftStateMutex.RUnlock()
+
+	if s.serverStatus != ServerStatus_LEADER || s.unreachableFrom[peerId] {
+		return nil
+	}
+	prevLogIndex := s.nextIndex[peerId] - 1
+	prevLogTerm := int64(0)
+	if prevLogIndex >= 0 {
+		prevLogTerm = s.log[prevLogIndex].Term
+	}
+	return &AppendEntryInput{
+		Term:         s.term,
+		LeaderId:     s.id,
+		PrevLogTerm:  prevLogTerm,
+		PrevLogIndex: prevLogIndex,
+		Entries:      append([]*UpdateOperation(nil), s.log[prevLogIndex+1:]...),
+		LeaderCommit: s.commitIndex,
+	}
+}
+
+// stepDown makes this server a follower after it has seen a higher term.
+func (s *RaftSurfstore) stepDown(term int64) {
+	s.serverStatusMutex.Lock()
+	defer s.serverStatusMutex.Unlock()
+	s.raftStateMutex.Lock()
+	defer s.raftStateMutex.Unlock()
+
+	if term <= s.term {
+		return
+	}
+	s.term = term
+	if s.serverStatus == ServerStatus_LEADER {
+		s.serverStatus = ServerStatus_FOLLOWER
+		log.Printf("Server %d steps down: term %d has a new leader", s.id, term)
+	}
+}
+
+// commitReplicated commits the newest entry that a majority has stored. Only
+// entries of the current term count (section 5.4.2 of the RAFT paper). Earlier
+// entries are committed along with them.
+func (s *RaftSurfstore) commitReplicated() {
+	s.serverStatusMutex.RLock()
+	defer s.serverStatusMutex.RUnlock()
+	s.raftStateMutex.Lock()
+	defer s.raftStateMutex.Unlock()
+
+	if s.serverStatus != ServerStatus_LEADER {
+		return
+	}
+	for index := int64(len(s.log)) - 1; index > s.commitIndex && s.log[index].Term == s.term; index-- {
+		stored := 1 // the leader itself
+		for peerId := range s.peers {
+			if int64(peerId) != s.id && s.matchIndex[peerId] >= index {
+				stored++
+			}
+		}
+		if stored > len(s.peers)/2 {
+			s.commitIndex = index
+			s.applyCommitted()
 			return
 		}
+	}
+}
+
+// applyCommitted applies committed entries to the file versions, in log order.
+// The caller holds raftStateMutex.
+func (s *RaftSurfstore) applyCommitted() {
+	for s.lastApplied < s.commitIndex {
+		result := &Version{Version: -1}
+		if filemeta := s.log[s.lastApplied+1].FileMetaData; filemeta != nil {
+			result, _ = s.metaStore.UpdateFile(context.Background(), filemeta)
+		}
+		s.results = append(s.results, result)
+		s.lastApplied++
 	}
 }

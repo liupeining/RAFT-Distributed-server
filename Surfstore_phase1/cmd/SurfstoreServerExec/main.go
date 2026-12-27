@@ -88,7 +88,6 @@ func main() {
 // serviceType: meta, block, or both
 // blockStoreAddr: the address of the blockstore server
 func startServer(hostAddr string, serviceType string, blockStoreAddr string) error {
-	//panic("todo")
 	grpcServer := grpc.NewServer()
 
 	// register the server to the grpc server (have get the lower case of the service type)

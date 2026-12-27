@@ -39,24 +39,13 @@ func (m *MetaStore) GetFileInfoMap(ctx context.Context, _ *emptypb.Empty) (*File
 }
 
 func (m *MetaStore) UpdateFile(ctx context.Context, fileMetaData *FileMetaData) (*Version, error) {
-	m.RWMutex.RLock()
-	//message FileMetaData {
-	//    string filename = 1;
-	//    int32 version = 2;
-	//    repeated string blockHashList = 3;
-	//}
-	_, exists := m.FileMetaMap[fileMetaData.Filename]
-	if exists {
-		curVersion := m.FileMetaMap[fileMetaData.Filename].Version
-		if fileMetaData.Version > curVersion {
-			m.FileMetaMap[fileMetaData.Filename] = fileMetaData
-		} else {
-			return &Version{Version: -1}, nil
-		}
-	} else {
-		m.FileMetaMap[fileMetaData.Filename] = fileMetaData
+	m.RWMutex.Lock()
+	defer m.RWMutex.Unlock()
+	current, exists := m.FileMetaMap[fileMetaData.Filename]
+	if exists && fileMetaData.Version <= current.Version {
+		return &Version{Version: -1}, nil
 	}
-	m.RWMutex.RUnlock()
+	m.FileMetaMap[fileMetaData.Filename] = fileMetaData
 	return &Version{Version: fileMetaData.Version}, nil
 }
 
