@@ -11,7 +11,7 @@ Course projects in Go from UCSD CSE 224 (Graduate Networked Systems), spring 202
 | 5 | [SurfStore, phase 2](Surfstore_phase2) | Many block servers, chosen by consistent hashing |
 | 6 | [SurfStore with RAFT](Surfstore_final) | Several metadata servers kept in agreement by RAFT log replication |
 
-The course staff provided the starter code and project specifications. Each project was first a separate repository; all of them were later combined here with their original commits.
+The course staff provided the starter code and project specifications. Each project was first a separate repository. All of them were later combined here: the starter code is the first commit of each project, and my own commits follow with their original dates.
 
 ## 1. Local sort
 
